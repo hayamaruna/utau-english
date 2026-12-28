@@ -29,11 +29,13 @@ progress::-webkit-progress-value{background:black}
 progress::-moz-progress-bar{background:black}
 ::selection{background:black;color:white}
 </style>
-<main><h1>カタカナ英語メーカー</h1><p id="version">バージョン 1.4.0</p>日本語の連続音から、OpenUtau用の英語音源を作成
+<main><h1>カタカナ英語メーカー</h1><p id="version">バージョン 1.5.0</p>日本語の連続音から、OpenUtau用の英語音源を作成
 <section><input type=file id=files webkitdirectory multiple style="display:none">
 <button id=pick><strong>＋　音源フォルダを選択</strong><small>展開済みの oto.ini と WAV を含むフォルダ</small></button>
 <input type="file" id="zipinput" accept=".zip" hidden style="display:none"><button id="pickzip" style="width:100%;margin-top:10px">ZIP音源を選択</button><div><label>収録音階<select id=bank disabled><option>未選択</option></select></label><label>新しい音源名<input id=name maxlength=64 value="Voice EN"></label></div>
 <label><input id=dip type=checkbox checked> 二重母音を合成する</label>
+<label><input id=shape type=checkbox checked> 英語に近づける発音補正（代用音素）</label>
+<label><input id=polish type=checkbox> 全音素の音質調整（音量・響き）</label>
 <label>試聴する単語・音素<select id=phrase>
 <option value="- hh|hh ah|ah l|l ow">hello</option>
 <option value="h@">h@（子音＋母音）</option>
@@ -113,7 +115,50 @@ function voicedStart(x,expected){
  }
  return best>=0&&score>.4?best:-1
 }
-async function build(g,name,diph,preview,ctx,progress){
+// Stable second-order peaking EQ; all filters preserve duration and sample rate.
+function peakEQ(x,frequency,gain,q=0.9){
+ const w=2*Math.PI*frequency/rate,A=10**(gain/40),alpha=Math.sin(w)/(2*q)
+ const a0=1+alpha/A,b0=(1+alpha*A)/a0,b1=-2*Math.cos(w)/a0,b2=(1-alpha*A)/a0,a1=b1,a2=(1-alpha/A)/a0
+ let z1=0,z2=0
+ for(let i=0;i<x.length;i++){const input=x[i],output=b0*input+z1;z1=b1*input-a1*output+z2;z2=b2*input-a2*output;x[i]=output}
+}
+const vowelEQ={ae:[[750,4],[1750,5]],ah:[[650,-3],[1250,4]],er:[[1600,3],[2700,-7]],ao:[[550,3],[2300,-3]],ih:[[420,3],[2600,-4]],uh:[[500,3],[1800,3]]}
+const consonantEQ={th:[[3800,-6],[1900,5]],dh:[[3800,-5],[550,4]],v:[[350,4],[2200,3]],f:[[4900,-4],[1700,3]],l:[[500,3],[1900,4]],r:[[2600,-8],[1300,4]],ng:[[300,5],[1800,-5]],zh:[[2800,4],[5500,-5]],w:[[500,4],[2000,-5]],y:[[2400,4]]}
+function applyCorrection(x,id,key,pre,shape,polish){
+ const parts=id.split('_'),kind=parts[0],c=kind==='c'||kind==='cv'?parts[1]:null
+ const v=kind==='v'||kind==='end'?parts[1]:kind==='cv'?parts[2]:null
+ const original=x.slice()
+ function equalize(segment,settings){for(const [freq,gain] of settings||[])peakEQ(segment,freq,gain)}
+ if(shape){
+  const japanese=key.split(' ').at(-1)
+  const fallback=c&&!japanese.startsWith(C[c])&&japanese!=='N'
+  if(c&&(fallback||Object.hasOwn(consonantEQ,c))){
+   const end=kind==='cv'?Math.min(x.length,ms(pre)):x.length
+   const part=x.slice(0,end)
+   equalize(part,consonantEQ[c]||[[2500,1.5]])
+   const cross=Math.max(1,Math.min(ms(10),part.length))
+   for(let i=0;i<part.length;i++){const mix=Math.min(1,(part.length-i)/cross);x[i]=x[i]*(1-mix)+part[i]*mix}
+  }
+  if(v&&vowelEQ[v]){
+   const start=kind==='cv'?Math.min(x.length,ms(pre)):0
+   const part=x.slice(start);equalize(part,vowelEQ[v])
+   for(let i=0;i<part.length;i++){const mix=Math.min(1,(i+1)/ms(12));x[start+i]=x[start+i]*(1-mix)+part[i]*mix}
+  }
+ }
+ if(polish){
+  // Remove DC bias and excessive low-frequency rumble, then gently match level.
+  let previous=0,filtered=0,energy=0
+  const alpha=Math.exp(-2*Math.PI*45/rate)
+  for(let i=0;i<x.length;i++){const t=x[i];filtered=alpha*(filtered+t-previous);previous=t;x[i]=filtered;energy+=filtered*filtered}
+  const rms=Math.sqrt(energy/Math.max(1,x.length))
+  const gain=Math.max(.72,Math.min(1.65,.13/Math.max(.025,rms)))
+  for(let i=0;i<x.length;i++)x[i]=Math.tanh(x[i]*gain*1.15)/Math.tanh(1.15)
+ }
+ let peak=0;for(const value of x)peak=Math.max(peak,Math.abs(value))
+ if(peak>.98)for(let i=0;i<x.length;i++)x[i]*=.98/peak
+ if(!Number.isFinite(peak))x.set(original)
+}
+async function build(g,name,diph,preview,ctx,progress,shape=false,polish=false){
  const requested=Array.isArray(preview)?preview:['- hh','hh ah','ah l','l ow']
  const substitutes={b:['p','m'],ch:['sh','t','s'],d:['t','r'],dh:['z','s','d'],f:['hh','s'],g:['k','d'],hh:['f','s'],jh:['zh','z','ch'],k:['g','t'],l:['r','n'],m:['n','ng'],n:['ng','m'],ng:['n','m'],p:['b','t'],r:['l','d'],s:['sh','z'],sh:['s','ch'],t:['d','k'],th:['s','f'],v:['b','f'],w:['y','m'],y:['w','r'],z:['s','dh'],zh:['jh','sh','z']}
  const substitutions=[]
@@ -129,6 +174,7 @@ async function build(g,name,diph,preview,ctx,progress){
  }
  function save(id,data,pre,aliases,k){
  const x=data.slice(),length=x.length/44.1
+ if(shape||polish)applyCorrection(x,id,k,pre,shape,polish)
  if(length<18)throw Error(g.get(k).a+' の録音区間が短すぎます。')
  const fade=Math.min(ms(3),x.length>>1);for(let i=0;i<fade;i++){x[i]*=i/fade;x[x.length-i-1]*=i/fade}
  pre=Math.min(pre,length-5)
@@ -226,6 +272,7 @@ async function build(g,name,diph,preview,ctx,progress){
   }
   return {blob:new Blob([wav(x)],{type:'audio/wav'}),substitutions}
  }
+ log.push('発音補正\t'+(shape?'ON':'OFF'),'音質調整\t'+(polish?'ON':'OFF'))
  log.push(...substitutions.map(a=>'代用\t'+a))
  files.set('oto.ini',enc(oto.join('\r\n')+'\r\n'))
  files.set('character.txt',enc('name='+name+'\r\n'))
@@ -275,7 +322,7 @@ async function unzip(file){
 let banks=[]
 const msg=s=>$('msg').textContent=s
 function busy(on){
- for(const id of ['bank','make','play','pick','pickzip','name','dip','phrase'])$(id).disabled=on||(!banks.length&&['bank','make','play'].includes(id))
+ for(const id of ['bank','make','play','pick','pickzip','name','dip','shape','polish','phrase'])$(id).disabled=on||(!banks.length&&['bank','make','play'].includes(id))
  $('bar').hidden=!on;$('bar').value=0
 }
 function clearResult(){
@@ -283,7 +330,7 @@ function clearResult(){
  const el=$(id);if(el.hasAttribute(key)){URL.revokeObjectURL(el[key]);el.removeAttribute(key)}el.hidden=true}
  msg('設定を確認してZIPを作成してください。')
 }
-for(const id of ['bank','name','dip','phrase'])$(id).oninput=clearResult
+for(const id of ['bank','name','dip','shape','polish','phrase'])$(id).oninput=clearResult
 $('pick').onclick=()=>$('files').click()
 $('pickzip').onclick=()=>$('zipinput').click()
 $('files').onchange=$('zipinput').onchange=async e=>{
@@ -303,7 +350,7 @@ async function run(preview){
  if(!name||/^[.]|[\\/:*?"<>|]|[. ]$/.test(name))return msg('音源名を変更してください。')
  busy(true);clearResult();msg('音声を変換中…')
  try{
- const result=await build(banks[$('bank').value].g,name,$('dip').checked,preview?$('phrase').value.split('|'):false,new OfflineAudioContext(1,1,rate),p=>$('bar').value=p)
+ const result=await build(banks[$('bank').value].g,name,$('dip').checked,preview?$('phrase').value.split('|'):false,new OfflineAudioContext(1,1,rate),p=>$('bar').value=p,$('shape').checked,$('polish').checked)
  if(preview){$('audio').src=URL.createObjectURL(result.blob);$('audio').hidden=false;msg('試聴中。'+(result.substitutions.length?'代用：'+result.substitutions.slice(0,8).join('、'):''));$('audio').play().catch(()=>{})}
  else{const a=$('save');a.download=name+'.zip';a.href=URL.createObjectURL(result.blob);a.hidden=false
  msg(result.count+' エイリアス生成済み。'+(result.missing.length?' 未生成の子音 '+result.missing.join(', '):' ZIPを保存できます。')+' 代用 '+result.substitutions.length+' 件（sources.tsv に記録）')}
