@@ -30,7 +30,7 @@ progress::-webkit-progress-value{background:black}
 progress::-moz-progress-bar{background:black}
 ::selection{background:black;color:white}
 </style>
-<main><h1>カタカナ英語メーカー</h1><p id="version">バージョン 2.0.0</p>日本語の単独音・連続音から、OpenUtau用の英語音源を作成
+<main><h1>カタカナ英語メーカー</h1><p id="version">バージョン 2.1.0</p>日本語の単独音・連続音から、OpenUtau用の英語音源を作成
 <section><input type=file id=files webkitdirectory multiple style="display:none">
 <button id=pick><strong>＋　音源フォルダを選択</strong><small>単独音（CV）・連続音（VCV）の WAV フォルダ</small></button>
 <input type="file" id="zipinput" accept=".zip" hidden style="display:none"><button id="pickzip" style="width:100%;margin-top:10px">ZIP音源を選択</button><div><label>収録音階<select id=bank disabled><option>未選択</option></select></label><label>新しい音源名<input id=name maxlength=64 value="Voice EN"></label></div>
@@ -138,6 +138,48 @@ function voicedStart(x,expected){
   if(periodic>score){score=periodic;best=start}
  }
  return best>=0&&score>.4?best:-1
+}
+// Measure periodicity and energy of a voiced frame. Select a stable region for pitch stretching.
+function voicedFrame(x,start){
+ const n=Math.min(ms(38),x.length-start),step=4
+ if(n<ms(25))return {rms:0,period:0,score:0}
+ let energy=0;for(let j=0;j<n;j+=step)energy+=x[start+j]**2
+ const rms=Math.sqrt(energy/Math.ceil(n/step))
+ let score=0,period=0
+ if(rms<.003)return {rms,score,period}
+ for(let lag=60;lag<=Math.min(700,n*.45);lag+=2){
+  let a=0,b=0,c=0
+  for(let j=0;j<n-lag;j+=step){const u=x[start+j],v=x[start+j+lag];a+=u*u;b+=v*v;c+=u*v}
+  const value=c/Math.sqrt(a*b+1e-12)
+  if(value>score+.008){score=value;period=lag}
+ }
+ return {rms,period,score}
+}
+function stableVowel(x,onset){
+ const frames=[]
+ for(let start=Math.max(0,onset);start+ms(38)<=x.length;start+=ms(12)){
+  const f=voicedFrame(x,start);frames.push({...f,start})
+ }
+ const peak=Math.max(0,...frames.map(f=>f.rms))
+ const voiced=frames.filter(f=>f.score>=.65&&f.rms>=peak*.25)
+ if(!voiced.length)return null
+ let best=[],run=[]
+ for(const f of frames){
+  if(f.score>=.65&&f.rms>=peak*.25){run.push(f);if(run.length>best.length)best=run.slice()}
+  else run=[]
+ }
+ const start=best[0].start,end=Math.min(x.length,best.at(-1).start+ms(38))
+ const segment=x.slice(start,end)
+ if(segment.length>=ms(280))return segment.slice(0,ms(330))
+ // Repeat a multi-period region using phase-matched overlap, retaining the original voice.
+ if(segment.length<ms(38))return null
+ let result=segment
+ while(result.length<ms(330)){
+  const next=join(result,segment,Math.min(25,Math.max(8,segment.length/176.4)))
+  if(next.length<=result.length)break
+  result=next
+ }
+ return result.slice(0,ms(330))
 }
 // Stable second-order peaking EQ; all filters preserve duration and sample rate.
 function peakEQ(x,frequency,gain,q=0.9){
@@ -281,9 +323,33 @@ async function build(g,name,diph,preview,ctx,progress,shape=false,polish=false,p
  const x=buffer.getChannelData(0).slice(ms(start),ms(Math.max(start,end))),i=Math.max(0,ms(off+pre-start))
  const result={x,i:Math.min(i,x.length)};cache.set(k,result);return result
  }
+ const vowelCache=new Map()
+ async function sustain(key){
+  if(vowelCache.has(key))return vowelCache.get(key)
+  const {x,i}=await sample(key),start=voicedStart(x,i)
+  const stable=start>=0?stableVowel(x,start):null
+  if(!stable)throw Error('母音 '+key+' の持続する有声音がありません。原音設定を確認してください。')
+  vowelCache.set(key,stable);return stable
+ }
+ async function vowelBody(sequence){
+  const first=await sustain(sequence[0])
+  if(!diph||sequence.length===1)return first.slice()
+  const last=await sustain(sequence[1])
+  return join(first.slice(0,ms(195)),last.slice(0,ms(185)),45)
+ }
  function save(id,data,pre,aliases,k){
  const x=data.slice(),length=x.length/44.1
- if(shape||polish)applyCorrection(x,id,k,pre,shape,polish)
+ if(shape||polish){
+  const clean=x.slice()
+  applyCorrection(x,id,k,pre,shape,polish)
+  if(/^(v_|cv_)/.test(id)&&x.length>ms(pre+90)){
+   const at=Math.min(x.length-ms(38),ms(pre+50))
+   const before=voicedFrame(clean,at),after=voicedFrame(x,at)
+   if(before.score>.7&&(after.score<.5||after.rms<before.rms*.3)){
+    for(let j=0;j<x.length;j++)x[j]=x[j]*.35+clean[j]*.65
+   }
+  }
+ }
  if(length<18)throw Error(g.get(k).a+' の録音区間が短すぎます。')
  const fade=Math.min(ms(3),x.length>>1);for(let i=0;i<fade;i++){x[i]*=i/fade;x[x.length-i-1]*=i/fade}
  pre=Math.min(pre,length-5)
@@ -302,10 +368,10 @@ async function build(g,name,diph,preview,ctx,progress,shape=false,polish=false,p
   }
   aliases=[...new Set([...aliases,...extra])]
  }
- if(preview){for(const a of aliases)if(requested.includes(a))clips.set(a,{bytes,pre});return}
+ if(preview){for(const a of aliases)if(requested.includes(a)&&!clips.has(a))clips.set(a,{bytes,pre});return}
  files.set(id+'.wav',bytes)
  const isConsonant=id.startsWith('c_'),endCut=Math.min(8,length*.1)
- const fixed=Math.min(length-endCut-2,isConsonant?length-endCut-6:pre+12)
+ const fixed=Math.min(length-endCut-2,isConsonant?length-endCut-6:pre+4)
  for(const a of aliases){if(aliasesWritten.has(a))continue;aliasesWritten.add(a)
   oto.push(id+'.wav='+a+',0,'+Math.max(0,fixed).toFixed(1)+','+endCut.toFixed(1)+','+Math.min(pre,Math.max(0,fixed)).toFixed(1)+','+Math.min(pre*.25,18).toFixed(1))
  }
@@ -361,21 +427,21 @@ async function build(g,name,diph,preview,ctx,progress,shape=false,polish=false,p
  for(const [selection,aliases] of sets){
  let [k,prefix]=selection.split('|')
  if(preview&&!aliases.some(a=>requested.includes(a)))continue
- let {x,i}=await sample(k),onset=voicedStart(x,i)
- if(onset<0||x.length-onset<ms(75)){k=seq[0];({x,i}=await sample(k));onset=voicedStart(x,i)}
- if(onset<0)throw Error('母音 '+v+' の有声音を検出できません。原音設定を確認してください。')
- let pre=Math.min(onset/44.1,k.includes(' ')?35:8);let y=x.slice(Math.max(0,onset-ms(pre)))
- if(diph&&seq.length===2){
- const bridge=seq[0]+' '+seq[1],key=g.has(bridge)?bridge:seq[1],z=await sample(key)
- const tailOnset=voicedStart(z.x,z.i)
- const tail=tailOnset<0?new Float32Array():z.x.slice(Math.max(0,tailOnset-(key===bridge?ms(25):0)),tailOnset+ms(130))
- if(tail.length>ms(45))y=join(y.slice(0,ms(pre+115)),tail,32)}
- if(prefix&&g.has(prefix)){
-  const old=await sample(prefix),at=voicedStart(old.x,old.i)
-  if(at>=0){const lead=old.x.slice(at,Math.min(old.x.length,at+ms(60)))
-   if(lead.length>ms(24)){y=join(lead,y,24);pre+=Math.max(0,(lead.length-ms(24))/44.1)}
+ let pre=0,y=await vowelBody(seq)
+ if(k.includes(' ')){
+  const natural=await sample(k),onset=voicedStart(natural.x,natural.i)
+  if(onset>=0){
+   const start=Math.max(0,onset-ms(35)),lead=natural.x.slice(start,Math.min(natural.x.length,onset+ms(45)))
+   if(lead.length>ms(32)){
+    y=join(lead,y,24);pre=Math.max(0,(onset-start)/44.1)
+   }
   }
+ }else if(prefix&&g.has(prefix)){
+  const previous=await sustain(prefix),lead=previous.slice(0,ms(60))
+  y=join(lead,y,24);pre=36
  }
+ // The vowel body always starts from the target-position source vowel.
+ k=seq[0]
  save('v_'+v+'_'+k.replace(' ','_')+'_'+files.size+'_'+oto.length,y,pre,aliases,k)
  if(!preview&&aliases.includes(v)){
   const tail=y.slice(Math.max(0,y.length-ms(125)))
@@ -393,20 +459,20 @@ async function build(g,name,diph,preview,ctx,progress,shape=false,polish=false,p
    if(preview&&!cvAliases.some(a=>requested.includes(a)))continue
    const bases=[japanese,...(substitutes[c]||[]).map(a=>C[a])]
    const key=bases.map(b=>b+seq[0]).find(k=>g.has(k))
+   const body=await vowelBody(seq)
    if(!key){
-    const {x,i}=await sample(seq[0]),start=voicedStart(x,i)
-    if(start>=0)save('cv_'+c+'_'+v,x.slice(start),0,cvAliases,seq[0])
+    save('cv_'+c+'_'+v,body,0,cvAliases,seq[0])
     substitutions.push(alias+' → '+seq[0]);continue
    }
    if(!key.startsWith(japanese))substitutions.push(alias+' → '+key)
    const {x,i}=await sample(key),onset=voicedStart(x,i)
-   if(onset<0||x.length-onset<ms(70)){
-    const fallback=await sample(seq[0]),start=voicedStart(fallback.x,fallback.i)
-    if(start>=0)save('cv_'+c+'_'+v,fallback.x.slice(start),0,cvAliases,seq[0])
+   if(onset<0||x.length-onset<ms(22)){
+    save('cv_'+c+'_'+v,body,0,cvAliases,seq[0])
     substitutions.push(alias+' → '+seq[0]);continue
    }
    const start=Math.max(0,onset-ms(95))
-   const y=x.slice(start,Math.min(x.length,onset+ms(245)))
+   const attack=x.slice(start,Math.min(x.length,onset+ms(30)))
+   const y=join(attack,body,18)
    save('cv_'+c+'_'+v,y,(onset-start)/44.1,cvAliases,key)
   }
  }
