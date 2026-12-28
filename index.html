@@ -116,8 +116,8 @@ async function build(g,name,diph,preview,ctx,progress){
  function save(id,data,pre,aliases,k){
  const x=data.slice(),length=x.length/44.1
  if(length<18)throw Error(g.get(k).a+' の録音区間が短すぎます。')
- const fade=Math.min(ms(4),x.length>>1);for(let i=0;i<fade;i++){x[i]*=i/fade;x[x.length-i-1]*=i/fade}
- pre=Math.min(pre,length*.65)
+ const fade=Math.min(ms(3),x.length>>1);for(let i=0;i<fade;i++){x[i]*=i/fade;x[x.length-i-1]*=i/fade}
+ pre=Math.min(pre,length-5)
  if(preview){for(const a of aliases)clips.set(a,x);return}
  files.set(id+'.wav',wav(x))
  for(const a of aliases)oto.push(id+'.wav='+a+',0,'+Math.min(length*.95,pre+ (id.startsWith('c_')?Math.max(0,length-pre-8):26)).toFixed(1)+',0,'+pre.toFixed(1)+','+(pre*.4).toFixed(1))
@@ -130,14 +130,20 @@ async function build(g,name,diph,preview,ctx,progress){
  for(const [c,k] of Object.entries(C)){
  if(preview&&!['hh','l'].includes(c))continue
  const keys=['ng','n'].includes(c)?['N']:[]
- for(const base of new Set([k,({v:'b',f:'h',j:'z',ch:'t',sh:'s'})[k]||k]))for(const v of 'uaoei')if(!bad.includes(base+v))keys.push(base+v)
+ for(const base of new Set([k,({v:'b',f:'h',j:'z',ch:'t',sh:'s'})[k]||k]))for(const v of 'aeiou')if(!bad.includes(base+v))keys.push(base+v)
  const def=keys.find(key=>g.has(key));if(!def){missing.push(c);continue}
  const sets=new Map([[def,[c]]])
  for(const p of prev)add(sets,keys.map(b=>prior(p)+' '+b).find(key=>g.has(key))||def,p+' '+c)
  for(const [key,aliases] of sets){
  if(preview&&!aliases.some(a=>['- hh','ah l'].includes(a)))continue
- const {x,i}=await sample(key),t=g.get(key).t
- save('c_'+c+'_'+key.replace(' ','_'),x.slice(0,Math.min(x.length,Math.max(ms(20),i+ms(key.endsWith('N')?110:4)))),key.includes(' ')?Math.max(8,i/44.1-Math.min(55,Math.max(20,(t[3]-t[4])*.35))):18,aliases,key)
+ const {x,i}=await sample(key)
+ const voiced=voicedStart(x,i)
+ const nasal=key.endsWith('N')
+ const boundary=voiced>=0?Math.min(voiced,i+ms(40)):i
+ const end=Math.min(x.length,Math.max(ms(20),boundary+ms(nasal?100:4)))
+ const start=Math.max(0,end-ms(nasal?145:100))
+ const lead=key.includes(' ')?Math.min(28,(end-start)/44.1*.35):0
+ save('c_'+c+'_'+key.replace(' ','_'),x.slice(start,end),lead,aliases,key)
  }progress(++done/39)}
  for(const [v,seq] of Object.entries(V)){
  if(preview&&!['ah','ow'].includes(v))continue
@@ -155,14 +161,35 @@ async function build(g,name,diph,preview,ctx,progress){
  const pre=Math.min(onset/44.1,k.includes(' ')?35:8);let y=x.slice(Math.max(0,onset-ms(pre)))
  if(diph&&seq.length===2){
  const bridge=seq[0]+' '+seq[1],key=g.has(bridge)?bridge:seq[1],z=await sample(key)
- const tail=z.x.slice(Math.max(0,z.i-(key===bridge?ms(60):0)),z.i+ms(105))
+ const tailOnset=voicedStart(z.x,z.i)
+ const tail=tailOnset<0?new Float32Array():z.x.slice(Math.max(0,tailOnset-(key===bridge?ms(25):0)),tailOnset+ms(130))
  if(tail.length>ms(45))y=join(y.slice(0,ms(pre+115)),tail,32)}
  save('v_'+v+'_'+k.replace(' ','_')+'_'+files.size+'_'+oto.length,y,pre,aliases,k)
+ if(!preview&&aliases.includes(v)){
+  const tail=y.slice(Math.max(0,y.length-ms(125)))
+  for(let j=0;j<tail.length;j++)tail[j]*=1-j/tail.length
+  save('end_'+v,tail,Math.min(35,tail.length/88.2),[v+' -'],k)
+ }
  }progress(++done/39)}
  if(preview){let x=new Float32Array()
  for(const a of ['- hh','hh ah','ah l','l ow']){if(!clips.has(a))throw Error('試聴には、は行とら行が必要です。')
  x=join(x,a==='hh ah'?clips.get(a).slice(0,ms(170)):clips.get(a),a==='ah l'?50:14)}
  return new Blob([wav(x)],{type:'audio/wav'})}
+ // Compact CV aliases use actual syllables, keeping the consonant and sung vowel together.
+ const compactV={aa:'a',ae:'&',ah:'@',ao:'0',eh:'e',ih:'i',iy:'E',uh:'6',uw:'o',er:'3',ay:'I',aw:'8',ey:'A',ow:'O',oy:'Q'}
+ const compactC={hh:'h',ch:'ch',sh:'sh',jh:'j',dh:'dh',th:'th',ng:'ng',zh:'zh'}
+ for(const [c,japanese] of Object.entries(C)){
+  for(const [v,seq] of Object.entries(V)){
+   const symbol=compactV[v],consonant=compactC[c]||c
+   const key=[japanese+seq[0],japanese+'a',japanese+'e',japanese+'o'].find(k=>g.has(k))
+   if(!key)continue
+   const {x,i}=await sample(key),onset=voicedStart(x,i)
+   if(onset<0||x.length-onset<ms(70))continue
+   const start=Math.max(0,onset-ms(95))
+   const y=x.slice(start,Math.min(x.length,onset+ms(245)))
+   save('cv_'+c+'_'+v,y,(onset-start)/44.1,[consonant+symbol],key)
+  }
+ }
  files.set('oto.ini',enc(oto.join('\r\n')+'\r\n'))
  files.set('character.txt',enc('name='+name+'\r\n'))
  files.set('character.yaml',enc('singer_type: utau\ntext_file_encoding: utf-8\ndefault_phonemizer: OpenUtau.Plugin.Builtin.ArpasingPhonemizer\n'))
