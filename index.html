@@ -29,9 +29,9 @@ progress::-webkit-progress-value{background:black}
 progress::-moz-progress-bar{background:black}
 ::selection{background:black;color:white}
 </style>
-<main><h1>カタカナ英語メーカー</h1><p id="version">バージョン 1.6.0</p>日本語の連続音から、OpenUtau用の英語音源を作成
+<main><h1>カタカナ英語メーカー</h1><p id="version">バージョン 1.7.0</p>日本語の単独音・連続音から、OpenUtau用の英語音源を作成
 <section><input type=file id=files webkitdirectory multiple style="display:none">
-<button id=pick><strong>＋　音源フォルダを選択</strong><small>展開済みの oto.ini と WAV を含むフォルダ</small></button>
+<button id=pick><strong>＋　音源フォルダを選択</strong><small>単独音（CV）・連続音（VCV）の WAV フォルダ</small></button>
 <input type="file" id="zipinput" accept=".zip" hidden style="display:none"><button id="pickzip" style="width:100%;margin-top:10px">ZIP音源を選択</button><div><label>収録音階<select id=bank disabled><option>未選択</option></select></label><label>新しい音源名<input id=name maxlength=64 value="Voice EN"></label></div>
 <label><input id=dip type=checkbox checked> 二重母音を合成する</label>
 <label><input id=shape type=checkbox checked> 口の形を変える発音補正（フォルマント）</label>
@@ -62,6 +62,10 @@ const C={"b": "b", "ch": "ch", "d": "d", "dh": "z", "f": "f", "g": "g", "hh": "h
 const kana={"あ": "a", "a": "a", "い": "i", "i": "i", "う": "u", "u": "u", "え": "e", "e": "e", "お": "o", "o": "o", "か": "ka", "ka": "ka", "き": "ki", "ki": "ki", "く": "ku", "ku": "ku", "け": "ke", "ke": "ke", "こ": "ko", "ko": "ko", "が": "ga", "ga": "ga", "ぎ": "gi", "gi": "gi", "ぐ": "gu", "gu": "gu", "げ": "ge", "ge": "ge", "ご": "go", "go": "go", "さ": "sa", "sa": "sa", "し": "shi", "si": "si", "す": "su", "su": "su", "せ": "se", "se": "se", "そ": "so", "so": "so", "ざ": "za", "za": "za", "じ": "ji", "zi": "zi", "ず": "zu", "zu": "zu", "ぜ": "ze", "ze": "ze", "ぞ": "zo", "zo": "zo", "た": "ta", "ta": "ta", "ち": "chi", "ti": "ti", "つ": "tsu", "tu": "tu", "て": "te", "te": "te", "と": "to", "to": "to", "だ": "da", "da": "da", "ぢ": "di", "di": "di", "づ": "du", "du": "du", "で": "de", "de": "de", "ど": "do", "do": "do", "な": "na", "na": "na", "に": "ni", "ni": "ni", "ぬ": "nu", "nu": "nu", "ね": "ne", "ne": "ne", "の": "no", "no": "no", "は": "ha", "ha": "ha", "ひ": "hi", "hi": "hi", "ふ": "fu", "hu": "hu", "へ": "he", "he": "he", "ほ": "ho", "ho": "ho", "ば": "ba", "ba": "ba", "び": "bi", "bi": "bi", "ぶ": "bu", "bu": "bu", "べ": "be", "be": "be", "ぼ": "bo", "bo": "bo", "ぱ": "pa", "pa": "pa", "ぴ": "pi", "pi": "pi", "ぷ": "pu", "pu": "pu", "ぺ": "pe", "pe": "pe", "ぽ": "po", "po": "po", "ま": "ma", "ma": "ma", "み": "mi", "mi": "mi", "む": "mu", "mu": "mu", "め": "me", "me": "me", "も": "mo", "mo": "mo", "や": "ya", "ya": "ya", "ゆ": "yu", "yu": "yu", "よ": "yo", "yo": "yo", "ら": "ra", "ra": "ra", "り": "ri", "ri": "ri", "る": "ru", "ru": "ru", "れ": "re", "re": "re", "ろ": "ro", "ro": "ro", "わ": "wa", "wa": "wa", "を": "wo", "wo": "wo", "ふぁ": "fa", "fa": "fa", "ふぃ": "fi", "fi": "fi", "fu": "fu", "ふぇ": "fe", "fe": "fe", "ふぉ": "fo", "fo": "fo", "ゔぁ": "va", "va": "va", "ゔぃ": "vi", "vi": "vi", "ゔ": "vu", "vu": "vu", "ゔぇ": "ve", "ve": "ve", "ゔぉ": "vo", "vo": "vo", "しゃ": "sha", "sha": "sha", "shi": "shi", "しゅ": "shu", "shu": "shu", "しぇ": "she", "she": "she", "しょ": "sho", "sho": "sho", "ちゃ": "cha", "cha": "cha", "chi": "chi", "ちゅ": "chu", "chu": "chu", "ちぇ": "che", "che": "che", "ちょ": "cho", "cho": "cho", "じゃ": "ja", "ja": "ja", "ji": "ji", "じゅ": "ju", "ju": "ju", "じぇ": "je", "je": "je", "じょ": "jo", "jo": "jo", "ん": "N", "n": "N", "tsu": "tsu"}
 const norm=s=>s.normalize('NFC').replace(/\\/g,'/').toLowerCase(), prev=['-',...Object.keys(V),...Object.keys(C)]
 function decode(buf){try{return new TextDecoder('utf-8',{fatal:true}).decode(buf)}catch{return new TextDecoder('shift_jis').decode(buf)}}
+function japaneseAlias(text){
+ const alias=text.normalize('NFKC').replace(/[ァ-ヶ]/g,ch=>String.fromCharCode(ch.charCodeAt(0)-0x60))
+ return kana[alias]||({si:'shi',ti:'chi',tu:'tsu',zi:'ji',hu:'fu',nn:'N',ん:'N'})[alias]
+}
 async function scan(files){
  const paths=new Map(files.map(f=>[norm(f.webkitRelativePath),f])),groups=new Map()
  for(const [path,file] of paths){
@@ -74,15 +78,29 @@ async function scan(files){
  if(t.length<5||!t.every(Number.isFinite))continue
  alias=norm(alias.trim()||fn.slice(0,-4))
  const pitch=alias.match(/[_-]?([a-g][#b]?\d)$/)?.[1]||''
- const a=alias.replace(/[_-]?[a-g][#b]?\d$/,'').trim(),parts=a.split(/\s+/),key=kana[parts.at(-1)]
+ const a=alias.replace(/[_-]?[a-g][#b]?\d$/,'').trim(),parts=a.split(/\s+/),key=japaneseAlias(parts.at(-1))
  if(typeof key!=='string')continue
  const id=dir+' '+pitch.toUpperCase(),g=groups.get(id)||new Map();groups.set(id,g)
  const rank=a.startsWith('- ')?0:parts.length===1?1:2,item={wav,t,rank,a}
  if(rank===2&&/^[aiueon]$/.test(parts[0]))g.set(parts[0]+' '+key,item)
  if(!g.has(key)||rank<g.get(key).rank)g.set(key,item)
  }}
+ // Unconfigured CV banks may use kana or romaji WAV filenames.
+ const raw=new Map()
+ for(const [path,file] of paths){
+  if(!path.endsWith('.wav'))continue
+  const last=path.lastIndexOf('/'),dir=path.slice(0,last+1),stem=path.slice(last+1,-4)
+  if(paths.has(dir+'oto.ini'))continue
+  const pitch=stem.match(/[_-]?([a-g][#b]?\d)$/)?.[1]||''
+  const alias=stem.replace(/[_-]?[a-g][#b]?\d$/,'').trim()
+  const key=japaneseAlias(alias)
+  if(typeof key!=='string')continue
+  const id=dir+' '+pitch.toUpperCase(),g=raw.get(id)||new Map();raw.set(id,g)
+  if(!g.has(key))g.set(key,{wav:file,t:[0,0,0,0,0],rank:1,a:alias,auto:true})
+ }
+ for(const [id,g] of raw)if(!groups.has(id))groups.set(id,g)
  const count=g=>[...g.keys()].filter(k=>k.includes(' ')).length
- return [...groups].filter(([,g])=>[...'aiueo'].every(v=>g.has(v))).map(([id,g])=>({id,g,n:count(g)})).sort((a,b)=>b.n-a.n)
+ return [...groups].filter(([,g])=>[...'aiueo'].every(v=>g.has(v))).map(([id,g])=>({id,g,n:count(g),auto:[...g.values()].some(item=>item.auto)})).sort((a,b)=>b.n-a.n)
 }
 const rate=44100,ms=t=>Math.round(t*44.1)
 function wav(x){
@@ -238,6 +256,20 @@ async function build(g,name,diph,preview,ctx,progress,shape=false,polish=false){
  if(cache.has(k))return cache.get(k)
  const {wav:file,t:[off,,cut,pre],rank}=g.get(k)
  if(last!==file){buffer=await ctx.decodeAudioData(await file.arrayBuffer());last=file}
+ if(g.get(k).auto){
+  const full=buffer.getChannelData(0)
+  let start=0,peak=0
+  for(let j=0;j<full.length;j+=8)peak=Math.max(peak,Math.abs(full[j]))
+  for(let j=0;j<full.length;j+=ms(5)){
+   let energy=0;const end=Math.min(full.length,j+ms(5))
+   for(let i=j;i<end;i++)energy+=full[i]*full[i]
+   if(Math.sqrt(energy/Math.max(1,end-j))>Math.max(.001,peak*.025)){start=Math.max(0,j-ms(12));break}
+  }
+  const x=full.slice(start,Math.min(full.length,start+ms(650)))
+  const onset=voicedStart(x,Math.min(ms(100),x.length>>2))
+  const result={x,i:onset<0?Math.min(ms(75),x.length>>1):onset}
+  cache.set(k,result);return result
+ }
  const start=Math.max(0,off,off+pre-(rank===2?125:175)),end=Math.min(cut<0?off-cut:buffer.duration*1000-cut,off+pre+370)
  const x=buffer.getChannelData(0).slice(ms(start),ms(Math.max(start,end))),i=Math.max(0,ms(off+pre-start))
  const result={x,i:Math.min(i,x.length)};cache.set(k,result);return result
@@ -267,8 +299,13 @@ async function build(g,name,diph,preview,ctx,progress,shape=false,polish=false){
  const def=keys.find(key=>g.has(key));if(!def){missing.push(c);continue}
  if(!def.startsWith(k)&&def!=='N')substitutions.push(c+' → '+def)
  const sets=new Map([[def,[c]]])
- for(const p of prev)add(sets,keys.map(b=>prior(p)+' '+b).find(key=>g.has(key))||def,p+' '+c)
- for(const [key,aliases] of sets){
+ for(const p of prev){
+  const native=keys.map(b=>prior(p)+' '+b).find(key=>g.has(key))
+  const prefix=prior(p)
+  add(sets,native||((prefix&&g.has(prefix))?def+'|'+prefix:def),p+' '+c)
+ }
+ for(const [selection,aliases] of sets){
+ const [key,prefix]=selection.split('|')
  if(preview&&!aliases.some(a=>requested.includes(a)))continue
  const {x,i}=await sample(key)
  const voiced=voicedStart(x,i)
@@ -277,7 +314,15 @@ async function build(g,name,diph,preview,ctx,progress,shape=false,polish=false){
  const end=Math.min(x.length,Math.max(ms(20),boundary+ms(nasal?100:4)))
  const start=Math.max(0,end-ms(nasal?145:100))
  const lead=key.includes(' ')?Math.min(28,(end-start)/44.1*.35):0
- save('c_'+c+'_'+key.replace(' ','_'),x.slice(start,end),lead,aliases,key)
+ let clip=x.slice(start,end),pre=lead
+ if(prefix){
+  const vowel=await sample(prefix),onset=voicedStart(vowel.x,vowel.i)
+  if(onset>=0){
+   const previous=vowel.x.slice(onset,Math.min(vowel.x.length,onset+ms(55)))
+   if(previous.length>ms(20)){clip=join(previous,clip,12);pre=Math.max(0,(previous.length-ms(12))/44.1)}
+  }
+ }
+ save('c_'+c+'_'+selection.replace(/[ |]/g,'_'),clip,pre,aliases,key)
  }progress(++done/39)}
  for(const [v,seq] of Object.entries(V)){
  
@@ -285,19 +330,26 @@ async function build(g,name,diph,preview,ctx,progress,shape=false,polish=false){
  for(const p of prev){
  let k=seq[0],vv=prior(p)+' '+seq[0]
  if(!g.has(k)||bad.includes(k))k=seq[0]
- add(sets,V[p]&&g.has(vv)?vv:k,p+' '+v)}
+ add(sets,V[p]&&g.has(vv)?vv:V[p]&&prior(p)!==k?k+'|'+prior(p):k,p+' '+v)}
  add(sets,seq[0],v)
- for(let [k,aliases] of sets){
+ for(const [selection,aliases] of sets){
+ let [k,prefix]=selection.split('|')
  if(preview&&!aliases.some(a=>requested.includes(a)))continue
  let {x,i}=await sample(k),onset=voicedStart(x,i)
  if(onset<0||x.length-onset<ms(75)){k=seq[0];({x,i}=await sample(k));onset=voicedStart(x,i)}
  if(onset<0)throw Error('母音 '+v+' の有声音を検出できません。原音設定を確認してください。')
- const pre=Math.min(onset/44.1,k.includes(' ')?35:8);let y=x.slice(Math.max(0,onset-ms(pre)))
+ let pre=Math.min(onset/44.1,k.includes(' ')?35:8);let y=x.slice(Math.max(0,onset-ms(pre)))
  if(diph&&seq.length===2){
  const bridge=seq[0]+' '+seq[1],key=g.has(bridge)?bridge:seq[1],z=await sample(key)
  const tailOnset=voicedStart(z.x,z.i)
  const tail=tailOnset<0?new Float32Array():z.x.slice(Math.max(0,tailOnset-(key===bridge?ms(25):0)),tailOnset+ms(130))
  if(tail.length>ms(45))y=join(y.slice(0,ms(pre+115)),tail,32)}
+ if(prefix&&g.has(prefix)){
+  const old=await sample(prefix),at=voicedStart(old.x,old.i)
+  if(at>=0){const lead=old.x.slice(at,Math.min(old.x.length,at+ms(60)))
+   if(lead.length>ms(24)){y=join(lead,y,24);pre+=Math.max(0,(lead.length-ms(24))/44.1)}
+  }
+ }
  save('v_'+v+'_'+k.replace(' ','_')+'_'+files.size+'_'+oto.length,y,pre,aliases,k)
  if(!preview&&aliases.includes(v)){
   const tail=y.slice(Math.max(0,y.length-ms(125)))
@@ -409,8 +461,8 @@ $('files').onchange=$('zipinput').onchange=async e=>{
  const selected=[...e.target.files];e.target.value=''
  const files=e.target.id==='zipinput'?await unzip(selected[0]):selected
  banks=await scan(files)
- if(!banks.length)throw Error('あいうえおの原音設定とWAVが揃った日本語音源を選択してください。')
- banks.forEach(({id,n},i)=>$('bank').add(new Option(id+' · 連続音 '+n,i)))
+ if(!banks.length)throw Error('あいうえおの WAV と原音設定、または仮名・ローマ字名の単独音 WAV を選択してください。')
+ banks.forEach(({id,n,auto},i)=>$('bank').add(new Option(id+' · '+(n?'連続音 '+n:auto?'単独音（自動原音設定）':'単独音 CV'),i)))
  $('name').value=(e.target.id==='zipinput'?selected[0].name.replace(/\.zip$/i,''):files[0].webkitRelativePath.split('/')[0]).slice(0,40)+' EN'
  msg(banks.length+'件の候補を読み込みました。')
  }catch(e){msg(e.message)}finally{busy(false)}
