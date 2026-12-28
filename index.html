@@ -30,7 +30,7 @@ progress::-webkit-progress-value{background:black}
 progress::-moz-progress-bar{background:black}
 ::selection{background:black;color:white}
 </style>
-<main><h1>カタカナ英語メーカー</h1><p id="version">バージョン 2.3.0</p>日本語の単独音・連続音から、OpenUtau用の英語音源を作成
+<main><h1>カタカナ英語メーカー</h1><p id="version">バージョン 2.4.0</p>日本語の単独音・連続音から、OpenUtau用の英語音源を作成
 <section><input type=file id=files webkitdirectory multiple style="display:none">
 <button id=pick><strong>＋　音源フォルダを選択</strong><small>単独音（CV）・連続音（VCV）の WAV フォルダ</small></button>
 <input type="file" id="zipinput" accept=".zip" hidden style="display:none"><button id="pickzip" style="width:100%;margin-top:10px">ZIP音源を選択</button><div><label>収録音階<select id=bank disabled><option>未選択</option></select></label><label>新しい音源名<input id=name maxlength=64 value="Voice EN"></label></div>
@@ -44,6 +44,10 @@ progress::-moz-progress-bar{background:black}
 <option value="- ae">母音 AE（アとエの間）</option>
 <option value="- er">母音 ER（Rの響き）</option>
 <option value="- uh">母音 UH</option>
+<option value="uv">uv（母音＋V）</option>
+<option value="uv-">uv-（語末）</option>
+<option value="stI">stI（ST＋AY）</option>
+<option value="ij-">ij-（語末）</option>
 <option value="z">z（有声摩擦音）</option>
 <option value="j">j（有声破擦音）</option>
 <option value="kr|9l f|0r dh|nt|u st|stl|0r d|ks|sw|lt|0r t">子音連結と語末（kr・9l f・0r dhなど）</option>
@@ -338,7 +342,22 @@ async function build(g,name,diph,preview,ctx,progress,shape=false,polish=false,p
   const parts=alias.match(/ng|ch|sh|th|dh|zh|./g)
   if(parts.every(c=>C[c]))clusterRecipes[alias]=parts
  }
- const clusterPreview=preview&&requested.some(a=>Object.hasOwn(clusterRecipes,a))
+ const onsetClusters=['bl','br','dr','fl','fr','gl','gr','kl','kr','pl','pr','sk','sl','sm','sn','sp','st','sw','tr','tw','dw','kw','spl','spr','str','skr','skw']
+ const compactC={hh:'h',ch:'ch',sh:'sh',jh:'j',dh:'dh',th:'th',ng:'ng',zh:'zh'}
+ const compactV=Object.fromEntries(Object.keys(V).map(v=>[v,code(v)]))
+ const vcRecipes=new Map(),onsetRecipes=new Map()
+ for(const [v,spellings] of Object.entries(compactV)){
+  for(const c of Object.keys(C))for(const symbol of spellings){
+   const alias=symbol+(compactC[c]||c)
+   for(const a of [alias,alias+'-'])vcRecipes.set(a,{v,c})
+  }
+  for(const cluster of onsetClusters)for(const symbol of spellings){
+   const alias=cluster+symbol
+   for(const a of [alias,'-'+alias,'_'+alias])onsetRecipes.set(a,{v,cluster})
+  }
+ }
+ const clusterPreview=preview&&requested.some(a=>Object.hasOwn(clusterRecipes,a)||vcRecipes.has(a)||onsetRecipes.has(a))
+
  const consonantCache=new Map()
 
  let last,buffer
@@ -381,7 +400,7 @@ async function build(g,name,diph,preview,ctx,progress,shape=false,polish=false,p
  // Japanese voiced consonants may have very short or periodic bursts. Reconstruct
  // a voiced frication from the recorded noise plus a low-pass voiced component.
  async function voicedFrication(c,raw){
-  const sourceKey=(c==='jh'?['shi','shu','sha','chi','cha','sa']:['sa','su','se','shi']).find(k=>g.has(k))
+  const sourceKey=(c==='jh'?['shi','shu','sha','chi','cha','sa']:c==='v'?['fu','fa','fi','ha','sa']:['sa','su','se','shi']).find(k=>g.has(k))
   let texture=raw
   if(sourceKey){
    const {x,i}=await sample(sourceKey),boundary=voicedStart(x,i)
@@ -389,7 +408,7 @@ async function build(g,name,diph,preview,ctx,progress,shape=false,polish=false,p
   }
   const voice=await sustain('a'),length=ms(c==='jh'?100:115),out=new Float32Array(length)
   let low=0,noiseLow=0,noiseHigh=0,seed=1729
-  const voiceAlpha=1-Math.exp(-2*Math.PI*650/rate),lowAlpha=1-Math.exp(-2*Math.PI*(c==='jh'?1550:2200)/rate)
+  const voiceAlpha=1-Math.exp(-2*Math.PI*650/rate),lowAlpha=1-Math.exp(-2*Math.PI*(c==='jh'?1550:c==='v'?1050:2200)/rate)
   let noiseEnergy=0,voiceEnergy=0
   const fric=new Float32Array(length),hum=new Float32Array(length)
   for(let i=0;i<length;i++){
@@ -402,7 +421,7 @@ async function build(g,name,diph,preview,ctx,progress,shape=false,polish=false,p
    noiseHigh+=.66*(high-noiseHigh)
    fric[i]=noiseHigh;noiseEnergy+=noiseHigh*noiseHigh
   }
-  const vg=.075/Math.max(.005,Math.sqrt(voiceEnergy/length)),ng=.055/Math.max(.005,Math.sqrt(noiseEnergy/length))
+  const vg=(c==='v'?.09:.075)/Math.max(.005,Math.sqrt(voiceEnergy/length)),ng=(c==='v'?.026:.055)/Math.max(.005,Math.sqrt(noiseEnergy/length))
   for(let i=0;i<length;i++){
    const t=i/length,attack=c==='jh'?Math.min(1,Math.max(0,(t-.09)*20)):Math.min(1,t*12)
    const release=Math.min(1,(1-t)*9)
@@ -428,7 +447,7 @@ async function build(g,name,diph,preview,ctx,progress,shape=false,polish=false,p
  const fade=Math.min(ms(3),x.length>>1);for(let i=0;i<fade;i++){x[i]*=i/fade;x[x.length-i-1]*=i/fade}
  pre=Math.min(pre,length-5)
  const bytes=wav(x)
- if(!id.startsWith('cv_')){
+ if(!/^(cv_|vc_|onset_)/.test(id)){
   const extra=[]
   for(const alias of aliases){
    const [a,b]=alias.split(' ')
@@ -437,7 +456,7 @@ async function build(g,name,diph,preview,ctx,progress,shape=false,polish=false,p
     extra.push(left+' '+right)
     if(a==='-'&&V[b])extra.push('-'+right,'_'+right)
     if(b==='-')extra.push(left+'-')
-    if(V[a]&&C[b])extra.push(left+right,left+right+'-')
+    // Compact VC aliases are generated from a separate sustained vowel and coda.
    }
   }
   aliases=[...new Set([...aliases,...extra])]
@@ -481,14 +500,14 @@ async function build(g,name,diph,preview,ctx,progress,shape=false,polish=false,p
  const start=Math.max(0,end-ms(nasal?145:100))
  const lead=key.includes(' ')?Math.min(28,(end-start)/44.1*.35):0
  let clip=x.slice(start,end),pre=lead
- if(c==='z'||c==='jh'){
+ if(c==='z'||c==='jh'||c==='v'){
   const plain=key.split(' ').at(-1)
   const original=key.includes(' ')?await sample(plain):{x,i}
   clip=await voicedFrication(c,original.x.slice(0,Math.min(original.x.length,original.i+ms(10))))
   pre=0
  }
  if(aliases.includes(c))consonantCache.set(c,{clip:clip.slice(),key})
- if(c==='z'||c==='jh'){
+ if(c==='z'||c==='jh'||c==='v'){
   const prevAlias=aliases.find(a=>a.includes(' ')&&V[a.split(' ')[0]])
   if(prevAlias){const vowel=prior(prevAlias.split(' ')[0]),body=await sustain(vowel);clip=join(body.slice(0,ms(42)),clip,10);pre=32}
  }else if(prefix){
@@ -551,8 +570,6 @@ async function build(g,name,diph,preview,ctx,progress,shape=false,polish=false,p
  }
  }progress(++done/39)}
  // Compact CV aliases use actual syllables, keeping the consonant and sung vowel together.
- const compactV=Object.fromEntries(Object.keys(V).map(v=>[v,code(v)]))
- const compactC={hh:'h',ch:'ch',sh:'sh',jh:'j',dh:'dh',th:'th',ng:'ng',zh:'zh'}
  for(const [c,japanese] of Object.entries(C)){
   for(const [v,seq] of Object.entries(V)){
    const symbols=compactV[v],consonant=compactC[c]||c
@@ -573,9 +590,53 @@ async function build(g,name,diph,preview,ctx,progress,shape=false,polish=false,p
    }
    const start=Math.max(0,onset-ms(95))
    let attack=x.slice(start,Math.min(x.length,onset+ms(30))),pre=(onset-start)/44.1
-   if(c==='z'||c==='jh'){attack=await voicedFrication(c,attack);pre=Math.max(0,attack.length/44.1-18)}
+   if(c==='z'||c==='jh'||c==='v'){attack=await voicedFrication(c,attack);pre=Math.max(0,attack.length/44.1-18)}
    const y=join(attack,body,18)
    save('cv_'+c+'_'+v,y,pre,cvAliases,key)
+  }
+ }
+ const correctedVowels=new Map()
+ async function correctedBody(v){
+  if(correctedVowels.has(v))return correctedVowels.get(v)
+  const sequence=V[v],body=await vowelBody(sequence)
+  if(shape)applyCorrection(body,'v_'+v,sequence[0],0,shape,false)
+  correctedVowels.set(v,body);return body
+ }
+ // VCCV compact VC notes are often held for much longer than a consonant.
+ // Keep the vowel as the stretchable portion, using only a short final consonant.
+ for(const [v,spellings] of Object.entries(compactV)){
+  for(const c of Object.keys(C)){
+   const aliases=spellings.flatMap(symbol=>[symbol+(compactC[c]||c),symbol+(compactC[c]||c)+'-'])
+   if(preview&&!aliases.some(a=>requested.includes(a)))continue
+   const item=consonantCache.get(c)
+   if(!item)continue
+   const body=await correctedBody(v)
+   const vowel=body.slice(0,Math.min(body.length,ms(270)))
+   let ending=item.clip
+   const tailMs=['z','jh','v','s','sh','f','th','dh','zh'].includes(c)?52:['m','n','ng','l','r'].includes(c)?60:35
+   ending=ending.slice(Math.max(0,(ending.length-ms(tailMs))>>1),Math.max(0,(ending.length-ms(tailMs))>>1)+ms(tailMs))
+   const y=join(vowel,ending,16)
+   // A small preutterance locates the start of the sung vowel, not the coda.
+   save('vc_'+v+'_'+c,y,4,aliases,V[v][0])
+  }
+ }
+ // Onset clusters retain their short consonants and a full voiced vowel body.
+ for(const cluster of onsetClusters){
+  const recipe=clusterRecipes[cluster]
+  if(!recipe)continue
+  let onset=new Float32Array()
+  for(const c of recipe){
+   const item=consonantCache.get(c);if(!item)continue
+   const max=['s','sh','z','f','th','dh','jh','ch'].includes(c)?52:34
+   const piece=item.clip.slice(0,ms(max))
+   onset=join(onset,piece,5)
+  }
+  if(!onset.length)continue
+  for(const [v,spellings] of Object.entries(compactV)){
+   const aliases=spellings.flatMap(symbol=>[cluster+symbol,'-'+cluster+symbol,'_'+cluster+symbol])
+   if(preview&&!aliases.some(a=>requested.includes(a)))continue
+   const body=await correctedBody(v),y=join(onset,body,10)
+   save('onset_'+cluster+'_'+v,y,Math.max(0,onset.length/44.1-10),aliases,V[v][0])
   }
  }
  if(preview){
