@@ -29,15 +29,18 @@ progress::-webkit-progress-value{background:black}
 progress::-moz-progress-bar{background:black}
 ::selection{background:black;color:white}
 </style>
-<main><h1>カタカナ英語メーカー</h1><p id="version">バージョン 1.5.0</p>日本語の連続音から、OpenUtau用の英語音源を作成
+<main><h1>カタカナ英語メーカー</h1><p id="version">バージョン 1.6.0</p>日本語の連続音から、OpenUtau用の英語音源を作成
 <section><input type=file id=files webkitdirectory multiple style="display:none">
 <button id=pick><strong>＋　音源フォルダを選択</strong><small>展開済みの oto.ini と WAV を含むフォルダ</small></button>
 <input type="file" id="zipinput" accept=".zip" hidden style="display:none"><button id="pickzip" style="width:100%;margin-top:10px">ZIP音源を選択</button><div><label>収録音階<select id=bank disabled><option>未選択</option></select></label><label>新しい音源名<input id=name maxlength=64 value="Voice EN"></label></div>
 <label><input id=dip type=checkbox checked> 二重母音を合成する</label>
-<label><input id=shape type=checkbox checked> 英語に近づける発音補正（代用音素）</label>
+<label><input id=shape type=checkbox checked> 口の形を変える発音補正（フォルマント）</label>
 <label><input id=polish type=checkbox> 全音素の音質調整（音量・響き）</label>
 <label>試聴する単語・音素<select id=phrase>
 <option value="- hh|hh ah|ah l|l ow">hello</option>
+<option value="- ae">母音 AE（アとエの間）</option>
+<option value="- er">母音 ER（Rの響き）</option>
+<option value="- uh">母音 UH</option>
 <option value="h@">h@（子音＋母音）</option>
 <option value="k&">k&（子音＋母音）</option>
 <option value="- th|th ih|ih ng|ng k">think（TH・NG）</option>
@@ -122,7 +125,57 @@ function peakEQ(x,frequency,gain,q=0.9){
  let z1=0,z2=0
  for(let i=0;i<x.length;i++){const input=x[i],output=b0*input+z1;z1=b1*input-a1*output+z2;z2=b2*input-a2*output;x[i]=output}
 }
-const vowelEQ={ae:[[750,4],[1750,5]],ah:[[650,-3],[1250,4]],er:[[1600,3],[2700,-7]],ao:[[550,3],[2300,-3]],ih:[[420,3],[2600,-4]],uh:[[500,3],[1800,3]]}
+// Approximate vowel formant centers in Hz. F1 reflects opening, F2 tongue position.
+const japaneseFormants={a:[780,1250,2600],i:[320,2300,3100],u:[360,1300,2400],e:[510,1950,2700],o:[500,900,2500]}
+const englishFormants={aa:[790,1150,2600],ae:[780,1750,2600],ah:[600,1250,2500],ao:[570,850,2500],aw:[760,1350,2600],ay:[760,1450,2650],eh:[570,1850,2600],er:[480,1400,1700],ey:[480,2050,2800],ih:[430,1950,2750],iy:[300,2400,3100],ow:[480,950,2500],oy:[540,900,2500],uh:[460,1200,2500],uw:[310,900,2350]}
+const fftTables=new Map()
+function fft(re,im,inverse=false){
+ const n=re.length
+ for(let i=1,j=0;i<n;i++){let bit=n>>1;for(;j&bit;bit>>=1)j^=bit;j^=bit
+  if(i<j){[re[i],re[j]]=[re[j],re[i]];[im[i],im[j]]=[im[j],im[i]]}}
+ for(let len=2;len<=n;len*=2){
+  let table=fftTables.get(len)
+  if(!table){table=Array.from({length:len/2},(_,j)=>[Math.cos(2*Math.PI*j/len),Math.sin(2*Math.PI*j/len)]);fftTables.set(len,table)}
+  for(let i=0;i<n;i+=len)for(let j=0;j<len/2;j++){
+   const k=i+j,l=k+len/2,c=table[j][0],s=table[j][1]*(inverse?1:-1)
+   const r=re[l]*c-im[l]*s,t=re[l]*s+im[l]*c
+   re[l]=re[k]-r;im[l]=im[k]-t;re[k]+=r;im[k]+=t
+  }
+ }
+ if(inverse)for(let i=0;i<n;i++){re[i]/=n;im[i]/=n}
+}
+function warpFormants(x,source,target){
+ const n=2048,hop=512,half=n/2,binHz=rate/n
+ const result=new Float64Array(x.length),weights=new Float64Array(x.length)
+ const window=Float64Array.from({length:n},(_,i)=>Math.sqrt(.5-.5*Math.cos(2*Math.PI*i/n)))
+ const src=[0,...source,4400,rate/2],dst=[0,...target,4400,rate/2]
+ function originalHz(hz){let k=0;while(k<dst.length-2&&hz>dst[k+1])k++
+  return src[k]+(hz-dst[k])*(src[k+1]-src[k])/(dst[k+1]-dst[k])}
+ const map=Float64Array.from({length:half+1},(_,i)=>originalHz(i*binHz)/binHz)
+ for(let start=-n+hop;start<x.length;start+=hop){
+  const re=new Float64Array(n),im=new Float64Array(n)
+  for(let j=0;j<n;j++){const i=start+j;re[j]=(i>=0&&i<x.length?x[i]:0)*window[j]}
+  fft(re,im)
+  const logMag=Float64Array.from(re,(v,i)=>Math.log(Math.max(1e-6,Math.hypot(v,im[i]))))
+  const cepIm=new Float64Array(n);fft(logMag,cepIm,true)
+  // Smooth away pitch harmonics while retaining resonances from the vocal tract.
+  const cutoff=92
+  for(let j=0;j<n;j++){const q=Math.min(j,n-j),g=q<=35?1:q>=cutoff?0:.5+.5*Math.cos(Math.PI*(q-35)/(cutoff-35));logMag[j]*=g;cepIm[j]*=g}
+  fft(logMag,cepIm)
+  for(let j=0;j<=half;j++){
+   const k=Math.min(half-1,Math.floor(map[j])),frac=Math.max(0,Math.min(1,map[j]-k))
+   const shifted=logMag[k]*(1-frac)+logMag[k+1]*frac
+   const gain=Math.exp(Math.max(-1.65,Math.min(1.65,(shifted-logMag[j])*1.25)))
+   re[j]*=gain;im[j]*=gain;if(j>0&&j<half){re[n-j]*=gain;im[n-j]*=gain}
+  }
+  fft(re,im,true)
+  for(let j=0;j<n;j++){const i=start+j;if(i>=0&&i<x.length){result[i]+=re[j]*window[j];weights[i]+=window[j]**2}}
+ }
+ let before=0,after=0
+ for(let i=0;i<x.length;i++){result[i]/=Math.max(1e-9,weights[i]);before+=x[i]**2;after+=result[i]**2}
+ const gain=Math.sqrt(before/Math.max(1e-9,after))
+ for(let i=0;i<x.length;i++)x[i]=result[i]*gain
+}
 const consonantEQ={th:[[3800,-6],[1900,5]],dh:[[3800,-5],[550,4]],v:[[350,4],[2200,3]],f:[[4900,-4],[1700,3]],l:[[500,3],[1900,4]],r:[[2600,-8],[1300,4]],ng:[[300,5],[1800,-5]],zh:[[2800,4],[5500,-5]],w:[[500,4],[2000,-5]],y:[[2400,4]]}
 function applyCorrection(x,id,key,pre,shape,polish){
  const parts=id.split('_'),kind=parts[0],c=kind==='c'||kind==='cv'?parts[1]:null
@@ -139,10 +192,27 @@ function applyCorrection(x,id,key,pre,shape,polish){
    const cross=Math.max(1,Math.min(ms(10),part.length))
    for(let i=0;i<part.length;i++){const mix=Math.min(1,(part.length-i)/cross);x[i]=x[i]*(1-mix)+part[i]*mix}
   }
-  if(v&&vowelEQ[v]){
+  if(v&&englishFormants[v]){
    const start=kind==='cv'?Math.min(x.length,ms(pre)):0
-   const part=x.slice(start);equalize(part,vowelEQ[v])
-   for(let i=0;i<part.length;i++){const mix=Math.min(1,(i+1)/ms(12));x[start+i]=x[start+i]*(1-mix)+part[i]*mix}
+   const part=x.slice(start)
+   const source=key.split(' ').at(-1).slice(-1)
+   if(japaneseFormants[source]&&part.length>=ms(35)){
+    const sequence=V[v],last=sequence.at(-1)
+    if(sequence.length===2&&part.length>ms(140)){
+     // Keep the actual glide; process its two vowel regions and crossfade.
+     const middle=Math.round(part.length*.58),overlap=Math.min(ms(35),middle,part.length-middle)
+     const first=part.slice(0,middle+overlap),second=part.slice(middle-overlap)
+     warpFormants(first,japaneseFormants[source],englishFormants[v])
+     const endTarget=last==='i'?englishFormants.iy:englishFormants.uw
+     warpFormants(second,japaneseFormants[last]||japaneseFormants[source],endTarget)
+     for(let i=0;i<part.length;i++){
+      if(i<middle-overlap)part[i]=first[i]
+      else if(i>=middle+overlap)part[i]=second[i-middle+overlap]
+      else{const t=(i-middle+overlap)/(2*overlap);part[i]=first[i]*(1-t)+second[i-middle+overlap]*t}
+     }
+    }else warpFormants(part,japaneseFormants[source],englishFormants[v])
+    for(let i=0;i<part.length;i++){const mix=Math.min(1,(i+1)/ms(10));x[start+i]=x[start+i]*(1-mix)+part[i]*mix}
+   }
   }
  }
  if(polish){
