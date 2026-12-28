@@ -30,7 +30,7 @@ progress::-webkit-progress-value{background:black}
 progress::-moz-progress-bar{background:black}
 ::selection{background:black;color:white}
 </style>
-<main><h1>カタカナ英語メーカー</h1><p id="version">バージョン 1.9.0</p>日本語の単独音・連続音から、OpenUtau用の英語音源を作成
+<main><h1>カタカナ英語メーカー</h1><p id="version">バージョン 2.0.0</p>日本語の単独音・連続音から、OpenUtau用の英語音源を作成
 <section><input type=file id=files webkitdirectory multiple style="display:none">
 <button id=pick><strong>＋　音源フォルダを選択</strong><small>単独音（CV）・連続音（VCV）の WAV フォルダ</small></button>
 <input type="file" id="zipinput" accept=".zip" hidden style="display:none"><button id="pickzip" style="width:100%;margin-top:10px">ZIP音源を選択</button><div><label>収録音階<select id=bank disabled><option>未選択</option></select></label><label>新しい音源名<input id=name maxlength=64 value="Voice EN"></label></div>
@@ -38,6 +38,7 @@ progress::-moz-progress-bar{background:black}
 <label><input id=shape type=checkbox checked> 口の形を変える発音補正（フォルマント）</label>
 <label for=strength>英語っぽさ　<output id=strengthValue for=strength>50</output><input id=strength type=range min=0 max=200 step=1 value=50><small>0：補正なし　50：従来の補正　200：最大</small></label>
 <label><input id=polish type=checkbox> 全音素の音質調整（音量・響き）</label>
+<label>OpenUtauの音素変換方式<select id=phonemizer><option value="ArpasingPhonemizer">EN ARPA</option><option value="EnglishVCCVPhonemizer">EN VCCV（h@・k&など）</option></select></label>
 <label>試聴する単語・音素<select id=phrase>
 <option value="- hh|hh ah|ah l|l ow">hello</option>
 <option value="- ae">母音 AE（アとエの間）</option>
@@ -54,7 +55,7 @@ progress::-moz-progress-bar{background:black}
 <option value="- jh|jh ah|ah jh">judge（JH）</option>
 </select></label><div><button id=play disabled>▷　選択した音を試聴</button><button id=make disabled>ZIPを作成</button><a hidden id=save>ZIPを保存 ↓</a></div>
 <p id=msg role=status>音声ファイルは外部に送信されません。</p><progress hidden id=bar></progress><label id=clipLabel hidden style="display:none">試聴する音声（ZIP内のWAV）<select id=clipSelect></select></label><audio controls hidden id=audio></audio><small id=previewNote hidden>単語は書き出すWAVの連結例です。個別のWAVもそのまま試聴できます。OpenUtauの歌唱時は音程・長さ・レンダラーによって変化します。</small></section>
-<b>OpenUtau で使うには</b><p>保存したZIPを音源としてインストールし、トラックの音素変換器で <b>EN ARPA</b> を選択してください。既存トラックでは以前の設定が残ることがあります。</p>
+<b>OpenUtau で使うには</b><p>保存したZIPを音源としてインストールし、トラックの音素変換器でこの画面で指定した <b>EN ARPA または EN VCCV</b> を選択してください。既存トラックでは以前の設定が残ることがあります。</p>
 <small>単音階出力・日本語による近似発音です。試聴は出力WAVを使います。元音源の利用規約を確認してください。</small></main>
 <script>
 'use strict'
@@ -249,10 +250,13 @@ function applyCorrection(x,id,key,pre,shape,polish){
  if(peak>.98)for(let i=0;i<x.length;i++)x[i]*=.98/peak
  if(!Number.isFinite(peak))x.set(original)
 }
-async function build(g,name,diph,preview,ctx,progress,shape=false,polish=false){
+async function build(g,name,diph,preview,ctx,progress,shape=false,polish=false,phonemizer="ArpasingPhonemizer"){
  const requested=Array.isArray(preview)?preview:['- hh','hh ah','ah l','l ow']
  const substitutes={b:['p','m'],ch:['sh','t','s'],d:['t','r'],dh:['z','s','d'],f:['hh','s'],g:['k','d'],hh:['f','s'],jh:['zh','z','ch'],k:['g','t'],l:['r','n'],m:['n','ng'],n:['ng','m'],ng:['n','m'],p:['b','t'],r:['l','d'],s:['sh','z'],sh:['s','ch'],t:['d','k'],th:['s','f'],v:['b','f'],w:['y','m'],y:['w','r'],z:['s','dh'],zh:['jh','sh','z']}
  const substitutions=[]
+ const aliasesWritten=new Set()
+ const vccvMap={aa:["a"],ae:["@","&"],ah:["u","x"],ao:["9","0"],aw:["8"],ay:["I"],eh:["e"],er:["3"],ey:["A"],ih:["i"],iy:["E"],ow:["O"],oy:["Q"],uh:["6"],uw:["o"],hh:["h"],jh:["j"]}
+ const code=a=>vccvMap[a]||[a]
  const cache=new Map(),files=new Map(),oto=[],log=['file\talias\tsource'],missing=[],clips=new Map()
  let last,buffer
  async function sample(k){
@@ -284,9 +288,27 @@ async function build(g,name,diph,preview,ctx,progress,shape=false,polish=false){
  const fade=Math.min(ms(3),x.length>>1);for(let i=0;i<fade;i++){x[i]*=i/fade;x[x.length-i-1]*=i/fade}
  pre=Math.min(pre,length-5)
  const bytes=wav(x)
+ if(!id.startsWith('cv_')){
+  const extra=[]
+  for(const alias of aliases){
+   const [a,b]=alias.split(' ')
+   if(!b){if(V[a])for(const v of code(a))extra.push(v);continue}
+   for(const left of code(a))for(const right of code(b)){
+    extra.push(left+' '+right)
+    if(a==='-'&&V[b])extra.push('-'+right,'_'+right)
+    if(b==='-')extra.push(left+'-')
+    if(V[a]&&C[b])extra.push(left+right,left+right+'-')
+   }
+  }
+  aliases=[...new Set([...aliases,...extra])]
+ }
  if(preview){for(const a of aliases)if(requested.includes(a))clips.set(a,{bytes,pre});return}
  files.set(id+'.wav',bytes)
- for(const a of aliases)oto.push(id+'.wav='+a+',0,'+Math.min(length*.95,pre+ (id.startsWith('c_')?Math.max(0,length-pre-8):26)).toFixed(1)+',0,'+pre.toFixed(1)+','+(pre*.4).toFixed(1))
+ const isConsonant=id.startsWith('c_'),endCut=Math.min(8,length*.1)
+ const fixed=Math.min(length-endCut-2,isConsonant?length-endCut-6:pre+12)
+ for(const a of aliases){if(aliasesWritten.has(a))continue;aliasesWritten.add(a)
+  oto.push(id+'.wav='+a+',0,'+Math.max(0,fixed).toFixed(1)+','+endCut.toFixed(1)+','+Math.min(pre,Math.max(0,fixed)).toFixed(1)+','+Math.min(pre*.25,18).toFixed(1))
+ }
  log.push([id,g.get(k).a,g.get(k).wav.name].join('\t'))
  }
  const prior=p=>V[p]?V[p].at(diph?-1:0):['n','ng'].includes(p)?'n':''
@@ -362,30 +384,30 @@ async function build(g,name,diph,preview,ctx,progress,shape=false,polish=false){
  }
  }progress(++done/39)}
  // Compact CV aliases use actual syllables, keeping the consonant and sung vowel together.
- const compactV={aa:'a',ae:'&',ah:'@',ao:'0',eh:'e',ih:'i',iy:'E',uh:'6',uw:'o',er:'3',ay:'I',aw:'8',ey:'A',ow:'O',oy:'Q'}
+ const compactV=Object.fromEntries(Object.keys(V).map(v=>[v,code(v)]))
  const compactC={hh:'h',ch:'ch',sh:'sh',jh:'j',dh:'dh',th:'th',ng:'ng',zh:'zh'}
  for(const [c,japanese] of Object.entries(C)){
   for(const [v,seq] of Object.entries(V)){
-   const symbol=compactV[v],consonant=compactC[c]||c
-   const alias=consonant+symbol
-   if(preview&&!requested.includes(alias))continue
+   const symbols=compactV[v],consonant=compactC[c]||c
+   const alias=consonant+symbols[0],cvAliases=symbols.flatMap(symbol=>[consonant+symbol,'-'+consonant+symbol,'_'+consonant+symbol])
+   if(preview&&!cvAliases.some(a=>requested.includes(a)))continue
    const bases=[japanese,...(substitutes[c]||[]).map(a=>C[a])]
    const key=bases.map(b=>b+seq[0]).find(k=>g.has(k))
    if(!key){
     const {x,i}=await sample(seq[0]),start=voicedStart(x,i)
-    if(start>=0)save('cv_'+c+'_'+v,x.slice(start),0,[alias],seq[0])
+    if(start>=0)save('cv_'+c+'_'+v,x.slice(start),0,cvAliases,seq[0])
     substitutions.push(alias+' → '+seq[0]);continue
    }
    if(!key.startsWith(japanese))substitutions.push(alias+' → '+key)
    const {x,i}=await sample(key),onset=voicedStart(x,i)
    if(onset<0||x.length-onset<ms(70)){
     const fallback=await sample(seq[0]),start=voicedStart(fallback.x,fallback.i)
-    if(start>=0)save('cv_'+c+'_'+v,fallback.x.slice(start),0,[alias],seq[0])
+    if(start>=0)save('cv_'+c+'_'+v,fallback.x.slice(start),0,cvAliases,seq[0])
     substitutions.push(alias+' → '+seq[0]);continue
    }
    const start=Math.max(0,onset-ms(95))
    const y=x.slice(start,Math.min(x.length,onset+ms(245)))
-   save('cv_'+c+'_'+v,y,(onset-start)/44.1,[consonant+symbol],key)
+   save('cv_'+c+'_'+v,y,(onset-start)/44.1,cvAliases,key)
   }
  }
  if(preview){
@@ -407,7 +429,7 @@ async function build(g,name,diph,preview,ctx,progress,shape=false,polish=false){
  log.push(...substitutions.map(a=>'代用\t'+a))
  files.set('oto.ini',enc(oto.join('\r\n')+'\r\n'))
  files.set('character.txt',enc('name='+name+'\r\n'))
- files.set('character.yaml',enc('singer_type: utau\ntext_file_encoding: utf-8\ndefault_phonemizer: OpenUtau.Plugin.Builtin.ArpasingPhonemizer\n'))
+ files.set('character.yaml',enc('singer_type: utau\ntext_file_encoding: utf-8\ndefault_phonemizer: OpenUtau.Plugin.Builtin.'+phonemizer+'\n'))
  files.set('sources.tsv',enc(log.join('\n')))
  return {blob:zip(files,name),count:oto.length,missing,substitutions}
 }
@@ -453,7 +475,7 @@ async function unzip(file){
 let banks=[],previewSamples=[]
 const msg=s=>$('msg').textContent=s
 function busy(on){
- for(const id of ['bank','make','play','pick','pickzip','name','dip','shape','strength','polish','phrase'])$(id).disabled=on||(!banks.length&&['bank','make','play'].includes(id))
+ for(const id of ['bank','make','play','pick','pickzip','name','dip','shape','strength','polish','phonemizer','phrase'])$(id).disabled=on||(!banks.length&&['bank','make','play'].includes(id))
  $('bar').hidden=!on;$('bar').value=0
 }
 function clearResult(){
@@ -462,7 +484,7 @@ function clearResult(){
  const el=$(id);if(el.hasAttribute(key)){URL.revokeObjectURL(el[key]);el.removeAttribute(key)}el.hidden=true}
  msg('設定を確認してZIPを作成してください。')
 }
-for(const id of ['bank','name','dip','shape','polish','phrase'])$(id).oninput=clearResult
+for(const id of ['bank','name','dip','shape','polish','phonemizer','phrase'])$(id).oninput=clearResult
 $('strength').oninput=()=>{$('strengthValue').value=$('strength').value;clearResult()}
 $('pick').onclick=()=>$('files').click()
 $('pickzip').onclick=()=>$('zipinput').click()
@@ -489,7 +511,7 @@ async function run(preview){
  if(!name||/^[.]|[\\/:*?"<>|]|[. ]$/.test(name))return msg('音源名を変更してください。')
  busy(true);clearResult();msg('音声を変換中…')
  try{
- const result=await build(banks[$('bank').value].g,name,$('dip').checked,preview?$('phrase').value.split('|'):false,new OfflineAudioContext(1,1,rate),p=>$('bar').value=p,$('shape').checked?Number($('strength').value):0,$('polish').checked)
+ const result=await build(banks[$('bank').value].g,name,$('dip').checked,preview?$('phrase').value.split('|'):false,new OfflineAudioContext(1,1,rate),p=>$('bar').value=p,$('shape').checked?Number($('strength').value):0,$('polish').checked,$('phonemizer').value)
  if(preview){
   previewSamples=result.samples.length>1?[{alias:'単語全体（WAVを連結）',blob:result.blob},...result.samples]:result.samples
   $('clipSelect').replaceChildren(...previewSamples.map((sample,i)=>new Option(sample.alias,i)))
