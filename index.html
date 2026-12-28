@@ -30,7 +30,7 @@ progress::-webkit-progress-value{background:black}
 progress::-moz-progress-bar{background:black}
 ::selection{background:black;color:white}
 </style>
-<main><h1>カタカナ英語メーカー</h1><p id="version">バージョン 1.8.0</p>日本語の単独音・連続音から、OpenUtau用の英語音源を作成
+<main><h1>カタカナ英語メーカー</h1><p id="version">バージョン 1.9.0</p>日本語の単独音・連続音から、OpenUtau用の英語音源を作成
 <section><input type=file id=files webkitdirectory multiple style="display:none">
 <button id=pick><strong>＋　音源フォルダを選択</strong><small>単独音（CV）・連続音（VCV）の WAV フォルダ</small></button>
 <input type="file" id="zipinput" accept=".zip" hidden style="display:none"><button id="pickzip" style="width:100%;margin-top:10px">ZIP音源を選択</button><div><label>収録音階<select id=bank disabled><option>未選択</option></select></label><label>新しい音源名<input id=name maxlength=64 value="Voice EN"></label></div>
@@ -53,9 +53,9 @@ progress::-moz-progress-bar{background:black}
 <option value="- dh|dh ae|ae t">that（DH・AE）</option>
 <option value="- jh|jh ah|ah jh">judge（JH）</option>
 </select></label><div><button id=play disabled>▷　選択した音を試聴</button><button id=make disabled>ZIPを作成</button><a hidden id=save>ZIPを保存 ↓</a></div>
-<p id=msg role=status>音声ファイルは外部に送信されません。</p><progress hidden id=bar></progress><audio controls hidden id=audio></audio></section>
+<p id=msg role=status>音声ファイルは外部に送信されません。</p><progress hidden id=bar></progress><label id=clipLabel hidden style="display:none">試聴する音声（ZIP内のWAV）<select id=clipSelect></select></label><audio controls hidden id=audio></audio><small id=previewNote hidden>単語は書き出すWAVの連結例です。個別のWAVもそのまま試聴できます。OpenUtauの歌唱時は音程・長さ・レンダラーによって変化します。</small></section>
 <b>OpenUtau で使うには</b><p>保存したZIPを音源としてインストールし、トラックの音素変換器で <b>EN ARPA</b> を選択してください。既存トラックでは以前の設定が残ることがあります。</p>
-<small>単音階出力・日本語による近似発音です。試聴は素材の連結例です。元音源の利用規約を確認してください。</small></main>
+<small>単音階出力・日本語による近似発音です。試聴は出力WAVを使います。元音源の利用規約を確認してください。</small></main>
 <script>
 'use strict'
 const $=id=>document.getElementById(id), words=s=>s.split(' '), enc=s=>new TextEncoder().encode(s)
@@ -283,8 +283,9 @@ async function build(g,name,diph,preview,ctx,progress,shape=false,polish=false){
  if(length<18)throw Error(g.get(k).a+' の録音区間が短すぎます。')
  const fade=Math.min(ms(3),x.length>>1);for(let i=0;i<fade;i++){x[i]*=i/fade;x[x.length-i-1]*=i/fade}
  pre=Math.min(pre,length-5)
- if(preview){for(const a of aliases)clips.set(a,x);return}
- files.set(id+'.wav',wav(x))
+ const bytes=wav(x)
+ if(preview){for(const a of aliases)if(requested.includes(a))clips.set(a,{bytes,pre});return}
+ files.set(id+'.wav',bytes)
  for(const a of aliases)oto.push(id+'.wav='+a+',0,'+Math.min(length*.95,pre+ (id.startsWith('c_')?Math.max(0,length-pre-8):26)).toFixed(1)+',0,'+pre.toFixed(1)+','+(pre*.4).toFixed(1))
  log.push([id,g.get(k).a,g.get(k).wav.name].join('\t'))
  }
@@ -389,13 +390,18 @@ async function build(g,name,diph,preview,ctx,progress,shape=false,polish=false){
  }
  if(preview){
   let x=new Float32Array()
+  const samples=[]
   for(const a of requested){
-   const part=clips.get(a)||clips.get(a.split(' ').at(-1))
-   if(!part)throw Error('試聴できる素材がありません：'+a)
-   const vowel=V[a.split(' ').at(-1)]
-   x=join(x,vowel?part.slice(0,ms(200)):part,12)
+   const clip=clips.get(a)
+   if(!clip)throw Error('試聴できる素材がありません：'+a)
+   const blob=new Blob([clip.bytes],{type:'audio/wav'})
+   samples.push({alias:a,blob})
+   const view=new DataView(clip.bytes.buffer,clip.bytes.byteOffset+44,clip.bytes.byteLength-44)
+   const part=Float32Array.from({length:view.byteLength/2},(_,i)=>view.getInt16(i*2,true)/32767)
+   // Use the entire exported sample, with only its specified overlap at the join.
+   x=join(x,part,Math.min(12,clip.pre*.4))
   }
-  return {blob:new Blob([wav(x)],{type:'audio/wav'}),substitutions}
+  return {blob:samples.length===1?samples[0].blob:new Blob([wav(x)],{type:'audio/wav'}),samples,substitutions}
  }
  log.push('発音補正\t'+(shape===true?50:Number(shape)||0),'音質調整\t'+(polish?'ON':'OFF'))
  log.push(...substitutions.map(a=>'代用\t'+a))
@@ -444,13 +450,14 @@ async function unzip(file){
  }
  return files
 }
-let banks=[]
+let banks=[],previewSamples=[]
 const msg=s=>$('msg').textContent=s
 function busy(on){
  for(const id of ['bank','make','play','pick','pickzip','name','dip','shape','strength','polish','phrase'])$(id).disabled=on||(!banks.length&&['bank','make','play'].includes(id))
  $('bar').hidden=!on;$('bar').value=0
 }
 function clearResult(){
+ previewSamples=[];$('clipLabel').style.display='none';$('clipLabel').hidden=true;$('previewNote').hidden=true
  for(const [id,key] of [['save','href'],['audio','src']]){
  const el=$(id);if(el.hasAttribute(key)){URL.revokeObjectURL(el[key]);el.removeAttribute(key)}el.hidden=true}
  msg('設定を確認してZIPを作成してください。')
@@ -471,13 +478,25 @@ $('files').onchange=$('zipinput').onchange=async e=>{
  msg(banks.length+'件の候補を読み込みました。')
  }catch(e){msg(e.message)}finally{busy(false)}
 }
+function playPreview(blob){
+ const player=$('audio')
+ if(player.hasAttribute('src'))URL.revokeObjectURL(player.src)
+ player.src=URL.createObjectURL(blob);player.hidden=false;player.play().catch(()=>{})
+}
+$('clipSelect').onchange=()=>{const selected=previewSamples[Number($('clipSelect').value)];if(selected)playPreview(selected.blob)}
 async function run(preview){
  const name=$('name').value.trim()
  if(!name||/^[.]|[\\/:*?"<>|]|[. ]$/.test(name))return msg('音源名を変更してください。')
  busy(true);clearResult();msg('音声を変換中…')
  try{
  const result=await build(banks[$('bank').value].g,name,$('dip').checked,preview?$('phrase').value.split('|'):false,new OfflineAudioContext(1,1,rate),p=>$('bar').value=p,$('shape').checked?Number($('strength').value):0,$('polish').checked)
- if(preview){$('audio').src=URL.createObjectURL(result.blob);$('audio').hidden=false;msg('試聴中。'+(result.substitutions.length?'代用：'+result.substitutions.slice(0,8).join('、'):''));$('audio').play().catch(()=>{})}
+ if(preview){
+  previewSamples=result.samples.length>1?[{alias:'単語全体（WAVを連結）',blob:result.blob},...result.samples]:result.samples
+  $('clipSelect').replaceChildren(...previewSamples.map((sample,i)=>new Option(sample.alias,i)))
+  $('clipLabel').hidden=false;$('clipLabel').style.display='block';$('previewNote').hidden=false
+  playPreview(previewSamples[0].blob)
+  msg('ZIPに収録されるWAVを試聴中。'+(result.substitutions.length?' 代用：'+result.substitutions.slice(0,8).join('、'):''))
+ }
  else{const a=$('save');a.download=name+'.zip';a.href=URL.createObjectURL(result.blob);a.hidden=false
  msg(result.count+' エイリアス生成済み。'+(result.missing.length?' 未生成の子音 '+result.missing.join(', '):' ZIPを保存できます。')+' 代用 '+result.substitutions.length+' 件（sources.tsv に記録）')}
  }catch(e){msg('変換できませんでした。'+e.message)}finally{busy(false)}
